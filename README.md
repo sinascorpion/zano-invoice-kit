@@ -1,0 +1,40 @@
+# Zano Invoice Kit
+
+A small, self-hosted Zano invoicing workspace. Create a unique integrated address per invoice, share it as text or a QR code, and check matching incoming ZANO payments against a local Zano wallet RPC. The public website is a preview; it does not connect to a wallet or process payments.
+
+## Status
+
+Early experimental software. Payment detection has unit tests with mocked wallet responses but has not yet been validated against a live Zano wallet or audited for production use. Verify all payments independently before delivering goods or services.
+
+## Run locally
+
+Requirements: Node.js 20+, a synchronized Zano `simplewallet` with RPC enabled on the same machine, and a connected Zano daemon. Follow the [official wallet RPC guide](https://docs.zano.org/docs/build/rpc-api/overview/) and keep RPC bound to loopback. Never expose wallet RPC to the public internet.
+
+```sh
+npm install
+npm start
+```
+
+Open http://127.0.0.1:3000. The default wallet endpoint is `http://127.0.0.1:11212/json_rpc`; set `ZANO_WALLET_RPC` to another **local HTTP** endpoint if necessary. No seed phrase is requested. Invoices are stored in `data/invoices.json`; back it up securely because it contains payment details and identifiers.
+
+Each invoice gets a cryptographically random 8-byte payment ID checked against existing IDs. Payment checks use HF6 `get_recent_txs_and_info3`, group by payment ID and native ZANO asset ID, and require 10 confirmations with no unlock time. Partial payments are tracked. The app scans at most 999 recent transfers and refuses a check if the scan window may be incomplete. Amounts in a wallet JSON response outside JavaScript's safe integer range are refused, rather than silently rounded.
+
+## Limitations
+
+- Supports native ZANO only. No fiat conversion, webhooks, hosted checkout links, authentication, user accounts, or multi-user use.
+- The application and wallet RPC are loopback-only. Do not expose the server to a network or use it as a public checkout service.
+- Checks are manual, not background polling. `confirmed` is based on the wallet's latest response and can change on a subsequent check after a chain reorganization.
+- Concurrent use by multiple server processes is unsupported; keep one instance per data directory.
+- This code is not audited; confirm wallet synchronization and review transactions in the official wallet.
+
+## Verify
+
+```sh
+npm test
+```
+
+References: [Zano integration guide](https://docs.zano.org/docs/build/exchange-guidelines/multi-assets-custody-guide/) and [HF6 migration guide](https://docs.zano.org/docs/build/exchange-guidelines/HF6-migration-guide/).
+
+## License
+
+MIT
