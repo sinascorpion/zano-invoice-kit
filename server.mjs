@@ -30,7 +30,7 @@ async function rpc(method, params) {
 }
 function send(res, status, data, type='application/json') { res.writeHead(status, {'content-type':type, 'cache-control':'no-store', 'x-content-type-options':'nosniff', 'content-security-policy':"default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"}); res.end(type === 'application/json' ? JSON.stringify(data) : data); }
 async function body(req) { let text=''; for await (const chunk of req) { text += chunk; if (text.length > 4096) throw Error('Request too large.'); } return JSON.parse(text); }
-const types = { '/':'text/html; charset=utf-8', '/index.html':'text/html; charset=utf-8', '/style.css':'text/css; charset=utf-8', '/app.js':'text/javascript; charset=utf-8', '/logo.svg':'image/svg+xml' };
+const types = { '/':'text/html; charset=utf-8', '/index.html':'text/html; charset=utf-8', '/pay.html':'text/html; charset=utf-8', '/pay.js':'text/javascript; charset=utf-8', '/style.css':'text/css; charset=utf-8', '/app.js':'text/javascript; charset=utf-8', '/logo.svg':'image/svg+xml' };
 http.createServer(async (req,res) => {
   try {
     const host = req.headers.host; if (!host || !['localhost', '127.0.0.1', '[::1]'].some(h => host === `${h}:${port}` || (port === 80 && host === h))) return send(res,403,{error:'Invalid host.'});
@@ -47,7 +47,7 @@ http.createServer(async (req,res) => {
     const match = path.match(/^\/api\/invoices\/([a-f0-9-]+)\/(check|qr)$/);
     if (match) {
       const invoice = invoices.find(i=>i.id===match[1]); if (!invoice) return send(res,404,{error:'Invoice not found.'});
-      if (req.method === 'GET' && match[2] === 'qr') return send(res,200,await QRCode.toString(invoice.address,{type:'svg',margin:2}),'image/svg+xml');
+      if (req.method === 'GET' && match[2] === 'qr') { const params = new URLSearchParams({address:invoice.address,amount:invoice.amount,asset_id:'d6329b5b1f7c0805b5c345f4957554002a2f557845f64d7645dae0e051a6498a'}); return send(res,200,await QRCode.toString(`zano://transfer/?${params}`,{type:'svg',margin:2}),'image/svg+xml'); }
       if (req.method === 'POST' && match[2] === 'check') {
         const history = await rpc('get_recent_txs_and_info3',{count:1000,exclude_mining_txs:false,exclude_unconfirmed:false,offset:0,order:'FROM_END_TO_BEGIN',update_provision_info:true});
         if (history.transfers?.length >= 1000) throw Error('Wallet history exceeds the supported scan window. Manual review required.');

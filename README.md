@@ -29,7 +29,9 @@ Each invoice gets a cryptographically random 8-byte payment ID checked against e
 
 ## Limitations
 
-- Supports native ZANO only. No fiat conversion, webhooks, hosted checkout links, authentication, user accounts, or multi-user use.
+- Supports native ZANO only. No fiat conversion, webhooks, authentication, user accounts, or multi-user use.
+- Payment links carry the address, amount and description in their URL fragment: anyone given the link can see and modify these details. The hosted payment page does not verify that a link was created by a particular merchant or verify payment status. Recipients must check the details with the merchant.
+- The payment page detects Zano Companion and offers a Zano deep link as a fallback. Wallet-app compatibility varies; the merchant workspace itself remains local-only.
 - The application and wallet RPC are loopback-only. Do not expose the server to a network or use it as a public checkout service.
 - Checks are manual, not background polling. `confirmed` is based on the wallet's latest response and can change on a subsequent check after a chain reorganization.
 - Concurrent use by multiple server processes is unsupported; keep one instance per data directory.
