@@ -1,1 +1,17 @@
-{"name":"zano-invoice-kit","version":"0.1.0","private":true,"type":"module","scripts":{"start":"node server.mjs","test":"node --test"},"engines":{"node":">=20"},"dependencies":{"qrcode":"^1.5.4"}}
+{
+  "name": "zano-invoice-kit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "@zano-project/zano-utils-js": "0.0.3"
+  }
+}
