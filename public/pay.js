@@ -12,5 +12,24 @@ if (valid) {
   copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(address);copy.textContent='Copied';}catch{message.textContent='Could not copy the address.';}});
   function detect() { const installed = typeof window.zano?.request === 'function'; pay.disabled = !installed; status.textContent = installed ? 'Zano Companion detected. Review and approve in your wallet.' : 'Zano Companion was not detected. Open your wallet app or copy the address.'; }
   detect(); window.addEventListener('load',detect); setTimeout(detect,1500);
-  pay.addEventListener('click',async()=>{pay.disabled=true; message.textContent=''; try { const result=await window.zano.request('TRANSFER',{assetId:nativeAsset,amount,destination:address},60000); if(result?.error || !result?.data?.result?.tx_hash) throw new Error('No transaction hash returned.'); status.textContent='Wallet request completed. Ask the merchant to verify the payment.'; } catch { message.textContent='Payment was cancelled or the wallet could not complete the request. Check your wallet before trying again.'; } finally { pay.disabled=typeof window.zano?.request !== 'function'; }});
+  pay.addEventListener('click',async()=>{
+    pay.disabled=true; message.textContent='';
+    try {
+      const result=await window.zano.request('TRANSFER',{assetId:nativeAsset,amount,destination:address},60000);
+      const problem=result?.error || result?.data?.error;
+      if(problem) throw problem;
+      const hash=result?.data?.result?.tx_hash || result?.data?.tx_hash || result?.result?.tx_hash || result?.tx_hash;
+      if(typeof hash!=='string' || !/^[0-9a-f]{64}$/i.test(hash)) {
+        status.textContent='Payment status is unknown. Check your wallet history before trying again.';
+        return;
+      }
+      status.textContent='Wallet reports the transaction was sent. The merchant should check confirmations.';
+    } catch (error) {
+      const detail=typeof error==='string'?error:typeof error?.message==='string'?error.message:typeof error?.data?.message==='string'?error.data.message:'';
+      const code=typeof error?.code==='string'||typeof error?.code==='number'?String(error.code):'';
+      message.textContent=detail ? `Wallet: ${detail.slice(0,200)}. Check your wallet history before trying again.` : `The wallet could not complete the request${code?` (code ${code.slice(0,40)})`:''}. Check your wallet history before trying again.`;
+      status.textContent='Payment status is unknown until checked in your wallet.';
+    }
+    // Keep the action disabled after any attempt to prevent accidental double payment.
+  });
 } else { status.textContent='This invoice link is invalid or incomplete.'; document.querySelector('#description').textContent='Invoice unavailable'; }
