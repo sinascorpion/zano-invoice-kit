@@ -30,11 +30,13 @@ if (valid) {
   const uri = new URLSearchParams({address,amount,asset_id:nativeAsset});
   link.href = `zano://transfer/?${uri}`; link.hidden = false; copy.disabled = false;
   copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(address);copy.textContent='Copied';}catch{message.textContent='Could not copy the address.';}});
-  function detect() { if(trackingHash) return; const installed = typeof window.zano?.request === 'function'; pay.disabled = !installed; status.textContent = installed ? 'Zano Companion detected. Review and approve in your wallet.' : 'Zano Companion was not detected. Open your wallet app or copy the address.'; }
+  function detect() { if(trackingHash) return; const installed = typeof window.zano?.request === 'function'; pay.disabled = !installed; status.textContent = installed ? 'Compatible Zano wallet detected. Review and approve in your wallet.' : 'No compatible wallet detected. Open this page in a supported wallet browser, use the app link, or copy the address.'; }
   detect(); window.addEventListener('load',detect); setTimeout(detect,1500);
   pay.addEventListener('click',async()=>{
     pay.disabled=true; message.textContent='';
     try {
+      const access=await window.zano.request('REQUEST_ACCESS',{permissions:[{type:'general'}]},60000);
+      if(access?.success!==true && access?.data?.success!==true) throw new Error('Wallet connection was not approved');
       const result=await window.zano.request('TRANSFER',{assetId:nativeAsset,amount,destination:address},60000);
       const problem=result?.error || result?.data?.error;
       if(problem) throw problem;
