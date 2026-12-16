@@ -33,7 +33,7 @@ Each invoice gets a cryptographically random 8-byte payment ID checked against e
 - Payment links carry the address, amount and description in their URL fragment: anyone given the link can see and modify these details. The hosted payment page does not verify that a link was created by a particular merchant or verify payment status. Recipients must check the details with the merchant.
 - The payment page detects Zano Companion and offers a Zano deep link as a fallback. Wallet-app compatibility varies; the merchant workspace itself remains local-only.
 - The application and wallet RPC are loopback-only. Do not expose the server to a network or use it as a public checkout service.
-- Checks are manual, not background polling. `confirmed` is based on the wallet's latest response and can change on a subsequent check after a chain reorganization.
+- While the merchant workspace is open, it checks invoices every 20 seconds; manual refresh remains available. `received` requires the receiver wallet to report the required amount with 10 confirmations and can change on a subsequent check after a chain reorganization. The hosted payer page checks a submitted transaction hash with Zano Explorer every 15 seconds but cannot independently verify confidential receipt or its amount. This sends the hash to the public explorer. Explorer availability or sync may affect confirmation reporting.
 - Concurrent use by multiple server processes is unsupported; keep one instance per data directory.
 - This code is not audited; confirm wallet synchronization and review transactions in the official wallet.
 
