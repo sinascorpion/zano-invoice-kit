@@ -17,6 +17,14 @@ npm start
 
 Open http://127.0.0.1:3000. The default wallet endpoint is `http://127.0.0.1:11212/json_rpc`; set `ZANO_WALLET_RPC` to another **local HTTP** endpoint if necessary. No seed phrase is requested. Invoices are stored in `data/invoices.json`; back it up securely because it contains payment details and identifiers.
 
+For a wallet configured with JWT authentication, set `ZANO_JWT_SECRET_FILE` to the absolute path of a local file containing the wallet's RPC authentication secret. The server reads it once into memory and signs short-lived requests. Keep the file private and never commit or upload it; this secret grants access to the wallet RPC. For example, on PowerShell:
+
+```powershell
+$env:ZANO_WALLET_RPC = 'http://127.0.0.1:12234/json_rpc'
+$env:ZANO_JWT_SECRET_FILE = 'C:\path\to\private-secret.txt'
+npm start
+```
+
 Each invoice gets a cryptographically random 8-byte payment ID checked against existing IDs. Payment checks use HF6 `get_recent_txs_and_info3`, group by payment ID and native ZANO asset ID, and require 10 confirmations with no unlock time. Partial payments are tracked. The app scans at most 999 recent transfers and refuses a check if the scan window may be incomplete. Amounts in a wallet JSON response outside JavaScript's safe integer range are refused, rather than silently rounded.
 
 ## Limitations
