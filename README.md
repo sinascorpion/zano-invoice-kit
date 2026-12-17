@@ -47,6 +47,8 @@ Each invoice gets a cryptographically random 8-byte payment ID checked against e
 
 ## Verify
 
+The full test suite requires Node.js 24 or later because the experimental gateway uses SQLite.
+
 ```sh
 npm test
 ```
