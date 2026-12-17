@@ -1,0 +1,23 @@
+[Unit]
+Description=Zano Invoice Kit experimental gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zano-gateway
+Group=zano-gateway
+WorkingDirectory=/opt/zano-invoice-kit
+EnvironmentFile=/etc/zano-gateway/gateway.env
+ExecStart=/usr/bin/node /opt/zano-invoice-kit/gateway.mjs
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/zano-gateway
+
+[Install]
+WantedBy=multi-user.target

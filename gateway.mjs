@@ -23,7 +23,9 @@ const jwtSecret=process.env.ZANO_JWT_SECRET_FILE ? (await readFile(process.env.Z
 if (process.env.ZANO_JWT_SECRET_FILE && !jwtSecret) throw Error('Wallet authentication file is empty.');
 const dbPath=process.env.GATEWAY_DB || './data/gateway.sqlite';
 if (dbPath === ':memory:') throw Error('A durable database is required.');
-await mkdir(new URL('./data/',import.meta.url),{recursive:true});
+// With an explicit database path, its parent must already exist and be writable.
+// This also permits a read-only application directory under a service manager.
+if (!process.env.GATEWAY_DB) await mkdir(new URL('./data/',import.meta.url),{recursive:true});
 const db=new DatabaseSync(dbPath);
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
 CREATE TABLE IF NOT EXISTS invoices(id TEXT PRIMARY KEY, idem TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL, order_id TEXT NOT NULL, amount TEXT NOT NULL, atomic_amount TEXT NOT NULL, payment_id TEXT NOT NULL UNIQUE, address TEXT NOT NULL, status TEXT NOT NULL, observed TEXT NOT NULL DEFAULT '0', confirmed TEXT NOT NULL DEFAULT '0', payments TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, checked_at INTEGER);
@@ -45,7 +47,8 @@ const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
 function enqueue(row){ const id=randomUUID(), payload=JSON.stringify({id,type:'payment.status_changed',occurredAt:new Date().toISOString(),invoice:present(row)}); q.insertEvent.run(id,row.id,payload); }
 let checking=false,delivering=false,creating=Promise.resolve();
 const pollMs=Number(process.env.GATEWAY_POLL_MS || 20000);
-if (!Number.isInteger(pollMs) || pollMs<1000 || pollMs>300000) throw Error('Invalid polling interval');
+// Keep at least two opportunities to check before confirmed status becomes stale.
+if (!Number.isInteger(pollMs) || pollMs<1000 || pollMs>30000) throw Error('GATEWAY_POLL_MS must be between 1000 and 30000.');
 async function check(){ if(checking)return; checking=true; try {
  const rows=q.all.all(); if(!rows.length)return;
  const history=await rpc('get_recent_txs_and_info3',{count:1000,exclude_mining_txs:false,exclude_unconfirmed:false,offset:0,order:'FROM_END_TO_BEGIN',update_provision_info:true});
@@ -56,7 +59,7 @@ async function check(){ if(checking)return; checking=true; try {
  } finally {checking=false;} }
 async function deliver(){if(delivering)return;delivering=true;try{for(const e of q.pending.all(Date.now())){try{const ts=String(Math.floor(Date.now()/1000)),signature=createHmac('sha256',webhookSecret).update(`${ts}.${e.body}`).digest('hex');const r=await fetch(webhookUrl,{method:'POST',headers:{'content-type':'application/json','x-zano-timestamp':ts,'x-zano-signature':signature,'x-zano-event-id':e.id},body:e.body,redirect:'error',signal:AbortSignal.timeout(5000)});if(!r.ok)throw Error('Webhook rejected');q.success.run(e.id);}catch{q.retry.run(Date.now()+Math.min(3600000,5000*2**Math.min(e.attempts,10)),e.id);}}}finally{delivering=false;}}
 const css='body{font:16px system-ui;max-width:640px;margin:6vh auto;padding:24px;color:#14224c}code{overflow-wrap:anywhere;display:block;padding:12px;background:#eef2ff}img{width:240px}a{color:#2549d8}';
-const js=`const id=location.pathname.split('/').pop();async function refresh(){try{const r=await fetch('/checkout/'+id+'/status',{cache:'no-store'});if(!r.ok)throw Error();const v=await r.json();document.getElementById('status').textContent=v.status;document.getElementById('return').hidden=v.status!=='confirmed';}catch{document.getElementById('status').textContent='Status unavailable';}}refresh();setInterval(refresh,10000);`;
+const js=`const id=location.pathname.split('/').pop();async function refresh(){try{const r=await fetch('/checkout/'+id+'/status',{cache:'no-store'});if(!r.ok)throw Error();const v=await r.json();document.getElementById('status').textContent=v.status;document.getElementById('return').hidden=v.status!=='confirmed';}catch{document.getElementById('status').textContent='Status unavailable';document.getElementById('return').hidden=true;}}refresh();setInterval(refresh,10000);`;
 const server=http.createServer(async(req,res)=>{try{
  const u=new URL(req.url,'http://127.0.0.1'); const path=u.pathname;
  if(req.method==='GET' && path==='/checkout.css')return send(res,200,css,'text/css; charset=utf-8');
@@ -83,6 +86,8 @@ const server=http.createServer(async(req,res)=>{try{
  return send(res,404,{error:'Not found'});
  }catch(e){console.error('Request failed:',e.message);return send(res,400,{error:'Request could not be completed'});}});
 server.listen(port,'127.0.0.1',()=>console.log(`Experimental gateway listening on loopback:${port}`));
-const tick=()=>{check().then(deliver).catch(e=>console.error('Payment check failed:',e.message));};
+// Continue delivering already queued notifications when the wallet is offline.
+// Consumers must re-check current status: a queued event may be stale or reordered.
+const tick=()=>{check().catch(e=>console.error('Payment check failed:',e.message)).finally(()=>deliver().catch(e=>console.error('Webhook delivery failed:',e.message)));};
 tick();const timer=setInterval(tick,pollMs);
 for(const sig of ['SIGINT','SIGTERM'])process.on(sig,()=>{clearInterval(timer);server.close(()=>{db.close();process.exit(0);});});

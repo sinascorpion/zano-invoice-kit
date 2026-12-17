@@ -1,0 +1,11 @@
+# Example only: replace the hostname and storefront backend's public IP.
+# This is not a complete firewall configuration. If the storefront connects
+# via a proxy or IPv6, configure the actual trusted source addresses carefully.
+checkout.example.com {
+    @untrusted_api {
+        path /v1/*
+        not remote_ip 203.0.113.10
+    }
+    respond @untrusted_api 403
+    reverse_proxy 127.0.0.1:3100
+}
