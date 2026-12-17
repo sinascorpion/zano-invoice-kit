@@ -8,9 +8,13 @@ Create Zano invoices on the public website without running a node. Connect a com
 
 ## Status
 
-Early experimental software. Payment detection has unit tests with mocked wallet responses but has not yet been validated against a live Zano wallet or audited for production use. Verify all payments independently before delivering goods or services.
+Early experimental software. Payment detection has automated tests and limited testing against a live wallet; a fresh end-to-end payment through the merchant gateway and watch-only wallet support have not yet been validated. The software has not been audited for production use. Verify all payments independently before delivering goods or services.
 
-## Use the website\n\nOpen https://zanoinvoice.vercel.app, connect a compatible Zano wallet or enter a standard Zano receiving address, and create an invoice. No wallet secret or seed phrase is needed. The site sends the public address and a random payment ID to the public Zano node to cross-check address generation. If the node is unavailable, the server uses the official Zano address library instead. The site and node can see that address and payment ID. Your invoice data remains in browser storage, which can be lost when browser data is cleared. The public workspace cannot automatically verify confidential payments or show a verified Received status.\n\n## Run locally
+## Use the website
+
+Open https://zanoinvoice.vercel.app, connect a compatible Zano wallet or enter a standard Zano receiving address, and create an invoice. No wallet secret or seed phrase is needed. The site sends the public address and a random payment ID to the public Zano node to cross-check address generation. If the node is unavailable, the server uses the official Zano address library instead. The site and node can see that address and payment ID. Your invoice data remains in browser storage, which can be lost when browser data is cleared. The public workspace cannot automatically verify confidential payments or show a verified Received status.
+
+## Run locally
 
 Requirements: Node.js 20+, a synchronized Zano `simplewallet` with RPC enabled on the same machine, and a Zano daemon reachable by the wallet (which may be a remote node). Follow the [official wallet RPC guide](https://docs.zano.org/docs/build/rpc-api/overview/) and keep RPC bound to loopback. Never expose wallet RPC to the public internet.
 
@@ -33,7 +37,7 @@ Each invoice gets a cryptographically random 8-byte payment ID checked against e
 
 ## Limitations
 
-- Supports native ZANO only. No fiat conversion, webhooks, authentication, user accounts, or multi-user use.
+- The local invoice workspace supports native ZANO only and has no fiat conversion, webhooks, authentication, user accounts, or multi-user use. The separate experimental merchant gateway provides authenticated checkout creation and signed webhooks.
 - Payment links carry the address, amount and description in their URL fragment: anyone given the link can see and modify these details. The hosted payment page does not verify that a link was created by a particular merchant or verify payment status. Recipients must check the details with the merchant.
 - The payment page detects the standard Zano wallet provider and requests general permission before payment; compatible in-app wallet browsers may provide the same interface. It also offers a Zano deep link as a fallback. Wallet-app compatibility varies. The website can create invoices but the merchant service is still required for automated receipt verification.
 - The application and wallet RPC are loopback-only. Do not expose the server to a network or use it as a public checkout service.
