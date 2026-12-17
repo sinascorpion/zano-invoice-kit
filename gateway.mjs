@@ -65,14 +65,43 @@ async function checkReference(walletHeight) {
  if (Math.abs(info.height-walletHeight)>3) throw Error('Wallet height differs from reference daemon');
  if (Number.isSafeInteger(info.max_net_seen_height) && info.max_net_seen_height-info.height>3) throw Error('Reference daemon is not synchronized');
 }
+// Fetch confirmed wallet history in pages. Unconfirmed transfers are omitted:
+// the wallet RPC excludes them at nonzero offsets and mixing them into the
+// first page could otherwise shift offsets and skip confirmed transactions.
+async function readConfirmedHistory() {
+ const count=1000, maxPages=100, transfers=[], seen=new Set();
+ let initialHeight, initialTotal, firstFingerprint;
+ const request=offset=>rpc('get_recent_txs_and_info3',{count,exclude_mining_txs:false,exclude_unconfirmed:true,offset,order:'FROM_END_TO_BEGIN',update_provision_info:true});
+ const fingerprint=page=>JSON.stringify(page.transfers);
+ for(let pageNumber=0;pageNumber<maxPages;pageNumber++) {
+  const page=await request(transfers.length);
+  if(!Array.isArray(page.transfers) || page.transfers.length>count || !Number.isSafeInteger(page.pi?.curent_height) || !Number.isSafeInteger(page.total_transfers) || page.total_transfers<0) throw Error('Invalid wallet history page');
+  if(pageNumber===0) {initialHeight=page.pi.curent_height;initialTotal=page.total_transfers;firstFingerprint=fingerprint(page);}
+  else if(page.pi.curent_height!==initialHeight || page.total_transfers!==initialTotal) throw Error('Wallet history changed during pagination; retrying');
+  for(const tx of page.transfers) {
+   if(!tx || typeof tx.tx_hash!=='string' || !/^[a-fA-F0-9]{64}$/.test(tx.tx_hash) || !Number.isSafeInteger(tx.height) || tx.height<=0 || !Array.isArray(tx.subtransfers_by_pid) || seen.has(tx.tx_hash.toLowerCase())) throw Error('Incomplete or duplicate wallet history page');
+   seen.add(tx.tx_hash.toLowerCase());transfers.push(tx);
+  }
+  if(page.transfers.length<count) {
+   if(pageNumber>0) {
+    const first=await request(0);
+    if(!Array.isArray(first.transfers) || first.pi?.curent_height!==initialHeight || first.total_transfers!==initialTotal || fingerprint(first)!==firstFingerprint) throw Error('Wallet history changed during pagination; retrying');
+   }
+   return {pi:{curent_height:initialHeight},transfers};
+  }
+ }
+ throw Error('Wallet history exceeds the 100-page scan limit');
+}
 async function check(){ if(checking)return; checking=true; try {
  const rows=q.all.all(); if(!rows.length)return;
- referenceHealthy=false;
- const history=await rpc('get_recent_txs_and_info3',{count:1000,exclude_mining_txs:false,exclude_unconfirmed:false,offset:0,order:'FROM_END_TO_BEGIN',update_provision_info:true});
- if(!Array.isArray(history.transfers) || history.transfers.length>=1000) throw Error('Incomplete wallet history; refusing to settle');
+ const history=await readConfirmedHistory();
  await checkReference(history.pi?.curent_height);
  referenceHealthy=true;
- for(const row of rows){ const result=evaluateInvoice({paymentId:row.payment_id,atomicAmount:row.atomic_amount},history); const payments=JSON.stringify(result.payments);
+ // Build a per-payment-ID index once rather than scan the entire history for
+ // every checkout. Validate all groups so malformed data fails closed.
+ const byPaymentId=new Map();
+ for(const tx of history.transfers) {const ids=new Set();for(const group of tx.subtransfers_by_pid){if(!group || typeof group.payment_id!=='string' || !Array.isArray(group.subtransfers)) throw Error('Invalid wallet payment group');if(group.payment_id)ids.add(group.payment_id);}for(const id of ids){if(!byPaymentId.has(id))byPaymentId.set(id,[]);byPaymentId.get(id).push(tx);}}
+ for(const row of rows){ const result=evaluateInvoice({paymentId:row.payment_id,atomicAmount:row.atomic_amount},{pi:history.pi,transfers:byPaymentId.get(row.payment_id)||[]}); const payments=JSON.stringify(result.payments);
   db.exec('BEGIN IMMEDIATE'); try { q.update.run(result.status,result.observed,result.confirmed,payments,Date.now(),row.id); if(result.status!==row.status) enqueue(q.byId.get(row.id)); db.exec('COMMIT'); } catch(e){ db.exec('ROLLBACK');throw e; }
  }
  } catch(e) {referenceHealthy=false;throw e;} finally {checking=false;} }
@@ -98,7 +127,12 @@ const server=http.createServer(async(req,res)=>{try{
    const amountValue=atomic(input.amount);if(amountValue>BigInt(Number.MAX_SAFE_INTEGER))return send(res,400,{error:'Amount exceeds supported precision'});const amount=amountValue.toString(),requestHash=hash(JSON.stringify({orderId:input.orderId,atomicAmount:amount}));const old=q.byIdem.get(key);if(old)return old.request_hash===requestHash?send(res,200,present(old)):send(res,409,{error:'Idempotency key already used'});
    let release; const before=creating; creating=new Promise(resolve=>{release=resolve;}); await before;
    try { const existing=q.byIdem.get(key); if(existing)return existing.request_hash===requestHash?send(res,200,present(existing)):send(res,409,{error:'Idempotency key already used'});
-   const pid=randomBytes(8).toString('hex'),result=await rpc('make_integrated_address',{payment_id:pid});if(!result.integrated_address||result.payment_id!==pid)throw Error('Wallet returned invalid integrated address');const id=randomBytes(32).toString('hex');q.insert.run(id,key,requestHash,input.orderId,input.amount,amount,pid,result.integrated_address,'awaiting',new Date().toISOString());return send(res,201,present(q.byId.get(id))); } finally {release();}
+   const pid=randomBytes(8).toString('hex'),result=await rpc('make_integrated_address',{payment_id:pid});
+   if(typeof result.integrated_address!=='string'||result.payment_id!==pid)throw Error('Wallet returned invalid integrated address');
+   const decoded=await rpc('split_integrated_address',{integrated_address:result.integrated_address});
+   const wallet=await rpc('getaddress',{});
+   if(decoded.payment_id!==pid || typeof wallet.address!=='string' || !wallet.address || decoded.standard_address!==wallet.address)throw Error('Integrated address does not match the receiving wallet');
+   const id=randomBytes(32).toString('hex');q.insert.run(id,key,requestHash,input.orderId,input.amount,amount,pid,result.integrated_address,'awaiting',new Date().toISOString());return send(res,201,present(q.byId.get(id))); } finally {release();}
   }
   const api=path.match(/^\/v1\/checkouts\/([a-f0-9]{64})$/);if(req.method==='GET'&&api){const row=q.byId.get(api[1]);return row?send(res,200,present(row)):send(res,404,{error:'Not found'});}
  }
