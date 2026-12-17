@@ -33,11 +33,14 @@ export GATEWAY_RETURN_URL='https://shop.example.com/payment-return'
 export GATEWAY_API_KEY='<at-least-32-random-characters>'
 export GATEWAY_WEBHOOK_SECRET='<another-at-least-32-random-characters>'
 export ZANO_WALLET_RPC='http://127.0.0.1:11212/json_rpc'
+export GATEWAY_REFERENCE_RPC='https://reference-node.example.com/json_rpc'
 export GATEWAY_DB='/srv/zano-gateway/gateway.sqlite'
 node gateway.mjs
 ```
 
-Ensure `/srv/zano-gateway` exists, is writable only by the service user, and has room for SQLite. `GATEWAY_PORT` defaults to 3100. For a Freedom/Companion wallet that uses JWT, point `ZANO_JWT_SECRET_FILE` to a private file accessible only to the service user; the gateway reads the file into memory. For a wallet RPC without JWT, omit that variable. This JWT secret is unrelated to the merchant API and webhook secrets.
+Ensure `/srv/zano-gateway` exists, is writable only by the service user, and has room for SQLite. `GATEWAY_PORT` defaults to 3100. `GATEWAY_REFERENCE_RPC` must point to a trusted, independently operated Zano daemon JSON-RPC endpoint using HTTPS (or local loopback HTTP). On each check the gateway requests public `getinfo` data, requires a recent block timestamp, and compares daemon and wallet heights within three blocks. No wallet JWT or wallet transaction data is sent to the reference daemon. If the reference is absent, unavailable, stale, or too far from the wallet height, previously confirmed checkouts report `verification_unavailable` rather than `confirmed`. The node can see the gateway's IP and request timing. A single reference can lie or share the wallet's chain fork; this comparison does not prove chain identity or full synchronization. Use infrastructure you trust and independent monitoring. The reference check is new and has not been tested.
+
+For a Freedom/Companion wallet that uses JWT, point `ZANO_JWT_SECRET_FILE` to a private file accessible only to the service user; the gateway reads the file into memory. For a wallet RPC without JWT, omit that variable. This JWT secret is unrelated to the merchant API and webhook secrets.
 
 Configure your HTTPS reverse proxy to forward `https://checkout.example.com` to `http://127.0.0.1:3100`. The exact configuration depends on your host; a Caddy example is provided below. Do not enable a public demonstration server containing real merchant credentials.
 
@@ -89,7 +92,15 @@ function verify(timestamp, signature, rawBody, secret) {
 ## Current limitations
 
 - Prototype only: no independent security audit, production hardening, merchant account system, multi-merchant isolation, administration UI, plugin or automatic provisioning. The live site is not connected to this service.
-- 10 confirmations are required; only native ZANO is supported. A wallet history window of 1000 or more entries stops checks to avoid incomplete scans. Unsafe numeric values are rejected. Wallet/node outages or an unsynchronized wallet may delay or invalidate status; the gateway cannot independently verify that the wallet's chain tip is current. The API reports `verification_unavailable` for a confirmed payment when the last successful check is over 90 seconds old, but that is not a substitute for checking wallet sync. `GATEWAY_POLL_MS` defaults to 20000 and must be between 1000 and 30000.
+- 10 confirmations are required; only native ZANO is supported. A wallet history window of 1000 or more entries stops checks to avoid incomplete scans. Unsafe numeric values are rejected. The new reference-height and block-time checks are untested and cannot establish that two nodes follow the same chain or are honest. Wallet/node outages or an unsynchronized wallet may delay or invalidate status. The API reports `verification_unavailable` for a confirmed payment if the reference check fails or the last successful check is over 90 seconds old. `GATEWAY_POLL_MS` defaults to 20000 and must be between 1000 and 30000.
 - No invoice expiry, excess/late-payment reconciliation workflow, refund support, database migration system or transactionally exactly-once fulfilment. SQLite and the webhook queue are single-process. A callback can be delayed, repeated, or reordered. A valid webhook, a transaction hash, or a redirect alone is not proof of settlement.
 - The wallet RPC can be powerful. Limit access, use a watch-only wallet where supported, and don't expose the RPC endpoint. A watch-only wallet and view key can reveal sensitive transaction history even though they cannot spend funds.
 - `npm audit` has reported vulnerabilities in transitive dependencies of `@zano-project/zano-utils-js`. Review and resolve them before public operation. The version and impact may change over time.
+
+## Research notes and remaining work
+
+- [Zano's wallet history API](https://docs.zano.org/docs/build/rpc-api/develop/wallet-rpc-api/get_recent_txs_and_info3/) supports `count` and `offset`, but unconfirmed transactions are omitted when `offset` is nonzero. Pagination must separately account for pool transactions and must detect changing snapshots, duplicates, partial failures, and chain reorganizations before it can replace the existing fail-closed 1000-entry limit. This has not been implemented.
+- [Zano's daemon `getinfo` documentation](https://docs.zano.org/docs/build/rpc-api/daemon-rpc-api/getinfo/) describes `height` and the optional `last_block_timestamp` fields used by the experimental reference check. Height and time agreement is not a cryptographic proof that a wallet is on the canonical chain.
+- [Zano's watch-only wallet guide](https://docs.zano.org/docs/build/exchange-guidelines/signing-transactions-offline/) explains that a watch-only wallet has no spend secret and has special key-image, backup, and shutdown requirements. It does not by itself establish compatibility with every RPC used by this gateway; that remains unverified.
+- The SDK dependency currently requests legacy Axios and other vulnerable transitive versions. A forced major-version override or replacement without compatibility and supply-chain review could break invoice address generation; no dependency change is included here.
+- The reference check and related documentation are an untested change. Existing gateway tests and deployment examples need updating for `GATEWAY_REFERENCE_RPC` before the feature can be considered validated.

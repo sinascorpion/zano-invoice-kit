@@ -12,6 +12,10 @@ const publicUrl = new URL(process.env.GATEWAY_PUBLIC_URL || `http://127.0.0.1:${
 const rpcUrl = new URL(process.env.ZANO_WALLET_RPC || 'http://127.0.0.1:11212/json_rpc');
 const loopback = u => u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]';
 if (rpcUrl.protocol !== 'http:' || !loopback(rpcUrl)) throw Error('Wallet RPC must be HTTP on loopback.');
+// An independently operated reference daemon provides a second height and
+// block-time observation. Never send wallet credentials to this endpoint.
+const referenceUrl = process.env.GATEWAY_REFERENCE_RPC ? new URL(process.env.GATEWAY_REFERENCE_RPC) : null;
+if (referenceUrl && ((referenceUrl.protocol !== 'https:' && !(referenceUrl.protocol === 'http:' && loopback(referenceUrl))) || referenceUrl.username || referenceUrl.password || referenceUrl.hash)) throw Error('Reference RPC must be HTTPS or HTTP on loopback, without URL credentials or a fragment.');
 if (publicUrl.protocol !== 'https:' && !(publicUrl.protocol === 'http:' && loopback(publicUrl))) throw Error('Public URL must use HTTPS.');
 if (publicUrl.username || publicUrl.password || publicUrl.pathname !== '/' || publicUrl.search || publicUrl.hash) throw Error('Public URL must be an origin.');
 const required = name => { const v=process.env[name]; if (!v || v.length < 32) throw Error(`${name} must be at least 32 characters.`); return v; };
@@ -39,7 +43,8 @@ async function rpc(method,params){
  if (jwtSecret) {const h=b64({alg:'HS256',typ:'JWT'}),p=b64({body_hash:hash(body),user:'zano_extension',salt:randomBytes(32).toString('hex'),exp:Math.floor(Date.now()/1000)+60}); headers['Zano-Access-Token']=`${h}.${p}.${createHmac('sha256',jwtSecret).update(`${h}.${p}`).digest('base64').replace(/=/g,'')}`;}
  const r=await fetch(rpcUrl,{method:'POST',headers,body,signal:AbortSignal.timeout(10000),redirect:'error'}); if(!r.ok) throw Error('Wallet RPC unavailable'); const data=await r.json(); if(data.error || !data.result) throw Error('Wallet RPC error'); return data.result;
 }
-const present = row => ({id:row.id, orderId:row.order_id, amount:row.amount, currency:'ZANO', address:row.address, status:row.status==='confirmed' && (!row.checked_at || Date.now()-row.checked_at>90000) ? 'verification_unavailable' : row.status, observedAtomic:row.observed, confirmedAtomic:row.confirmed, payments:JSON.parse(row.payments), createdAt:row.created_at, checkedAt:row.checked_at ? new Date(row.checked_at).toISOString() : null, checkoutUrl:`${publicUrl.origin}/checkout/${row.id}`});
+let referenceHealthy = false;
+const present = row => ({id:row.id, orderId:row.order_id, amount:row.amount, currency:'ZANO', address:row.address, status:row.status==='confirmed' && (!referenceHealthy || !row.checked_at || Date.now()-row.checked_at>90000) ? 'verification_unavailable' : row.status, observedAtomic:row.observed, confirmedAtomic:row.confirmed, payments:JSON.parse(row.payments), createdAt:row.created_at, checkedAt:row.checked_at ? new Date(row.checked_at).toISOString() : null, checkoutUrl:`${publicUrl.origin}/checkout/${row.id}`});
 function send(res,code,value,type='application/json; charset=utf-8') {res.writeHead(code,{'content-type':type,'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"});res.end(type.startsWith('application/json') ? JSON.stringify(value) : value);}
 async function body(req){let s='';for await(const c of req){s+=c;if(s.length>4096)throw Error('Request too large');}return JSON.parse(s);}
 const validId=s=>/^[a-f0-9]{64}$/.test(s);
@@ -49,14 +54,28 @@ let checking=false,delivering=false,creating=Promise.resolve();
 const pollMs=Number(process.env.GATEWAY_POLL_MS || 20000);
 // Keep at least two opportunities to check before confirmed status becomes stale.
 if (!Number.isInteger(pollMs) || pollMs<1000 || pollMs>30000) throw Error('GATEWAY_POLL_MS must be between 1000 and 30000.');
+async function checkReference(walletHeight) {
+ if (!referenceUrl) throw Error('GATEWAY_REFERENCE_RPC is required for payment verification');
+ const response=await fetch(referenceUrl,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:'reference-check',method:'getinfo',params:{flags:1048575}}),redirect:'error',signal:AbortSignal.timeout(10000)});
+ if (!response.ok) throw Error('Reference daemon is unavailable');
+ const payload=await response.json(), info=payload.result;
+ if (payload.error || !info || info.status!=='OK' || !Number.isSafeInteger(info.height) || !Number.isSafeInteger(info.last_block_timestamp) || !Number.isSafeInteger(walletHeight)) throw Error('Invalid reference daemon response');
+ const now=Math.floor(Date.now()/1000), age=now-info.last_block_timestamp;
+ if (age < -120 || age > 900) throw Error('Reference daemon block time is stale or in the future');
+ if (Math.abs(info.height-walletHeight)>3) throw Error('Wallet height differs from reference daemon');
+ if (Number.isSafeInteger(info.max_net_seen_height) && info.max_net_seen_height-info.height>3) throw Error('Reference daemon is not synchronized');
+}
 async function check(){ if(checking)return; checking=true; try {
  const rows=q.all.all(); if(!rows.length)return;
+ referenceHealthy=false;
  const history=await rpc('get_recent_txs_and_info3',{count:1000,exclude_mining_txs:false,exclude_unconfirmed:false,offset:0,order:'FROM_END_TO_BEGIN',update_provision_info:true});
  if(!Array.isArray(history.transfers) || history.transfers.length>=1000) throw Error('Incomplete wallet history; refusing to settle');
+ await checkReference(history.pi?.curent_height);
+ referenceHealthy=true;
  for(const row of rows){ const result=evaluateInvoice({paymentId:row.payment_id,atomicAmount:row.atomic_amount},history); const payments=JSON.stringify(result.payments);
   db.exec('BEGIN IMMEDIATE'); try { q.update.run(result.status,result.observed,result.confirmed,payments,Date.now(),row.id); if(result.status!==row.status) enqueue(q.byId.get(row.id)); db.exec('COMMIT'); } catch(e){ db.exec('ROLLBACK');throw e; }
  }
- } finally {checking=false;} }
+ } catch(e) {referenceHealthy=false;throw e;} finally {checking=false;} }
 async function deliver(){if(delivering)return;delivering=true;try{for(const e of q.pending.all(Date.now())){try{const ts=String(Math.floor(Date.now()/1000)),signature=createHmac('sha256',webhookSecret).update(`${ts}.${e.body}`).digest('hex');const r=await fetch(webhookUrl,{method:'POST',headers:{'content-type':'application/json','x-zano-timestamp':ts,'x-zano-signature':signature,'x-zano-event-id':e.id},body:e.body,redirect:'error',signal:AbortSignal.timeout(5000)});if(!r.ok)throw Error('Webhook rejected');q.success.run(e.id);}catch{q.retry.run(Date.now()+Math.min(3600000,5000*2**Math.min(e.attempts,10)),e.id);}}}finally{delivering=false;}}
 const css='body{font:16px system-ui;max-width:640px;margin:6vh auto;padding:24px;color:#14224c}code{overflow-wrap:anywhere;display:block;padding:12px;background:#eef2ff}img{width:240px}a{color:#2549d8}';
 const js=`const id=location.pathname.split('/').pop();async function refresh(){try{const r=await fetch('/checkout/'+id+'/status',{cache:'no-store'});if(!r.ok)throw Error();const v=await r.json();document.getElementById('status').textContent=v.status;document.getElementById('return').hidden=v.status!=='confirmed';}catch{document.getElementById('status').textContent='Status unavailable';document.getElementById('return').hidden=true;}}refresh();setInterval(refresh,10000);`;
