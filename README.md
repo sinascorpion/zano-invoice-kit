@@ -1,5 +1,9 @@
 # Zano Invoice Kit
 
+## Experimental merchant gateway
+
+The repository includes an experimental single-merchant server with checkout creation, payment monitoring, signed webhooks and a fixed return URL. It is not audited or production ready. See [the merchant gateway setup guide](GATEWAY.md) for requirements, API examples, verification, limitations, and security considerations. The [interactive demo](https://zanoinvoice.vercel.app/gateway-demo) is a simulation and does not take or verify payments.
+
 Create Zano invoices on the public website without running a node. Connect a compatible Zano wallet or enter a public receiving address, then create and share a payment link or QR. Invoices are stored in the browser on that device. The public website does not currently verify confidential receipt; check your receiving wallet. An optional self-hosted workspace can monitor incoming wallet payments.
 
 ## Status

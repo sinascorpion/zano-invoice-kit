@@ -1,0 +1,83 @@
+# Experimental merchant gateway
+
+This is a **single-merchant, single-process prototype**, not audited or ready for production funds. It creates ZANO checkouts through a locally connected Zano wallet, polls that wallet, and notifies a configured merchant webhook when payment status changes. It is separate from the public browser-only invoice workspace. No payment is verified by Vercel or a public node alone. The gateway must stay running with its wallet and persistent storage for monitoring to continue.
+
+## What was tested
+
+- Automated local integration test: authenticated create, concurrent idempotent retry, conflicting key, payment page and QR, partial and unconfirmed payment, 10-confirmation settlement, fixed return, signed webhook, retry and reversal to confirming.
+- A local test created a new invoice through a real Freedom wallet RPC, then imported the payment ID of a previously paid 0.001 ZANO invoice into the test database. The live wallet reported that historical payment as confirmed, the test merchant received a correctly signed notification and the return endpoint responded. This was **not a fresh end-to-end payment through a new gateway checkout**; a watch-only wallet and mobile wallets have not been tested for this gateway.
+- The public demo is simulated and does not call the merchant gateway.
+
+## Before starting
+
+1. Use a VPS with Node.js 24 and a persistent local filesystem. Run exactly **one** gateway process per database and wallet. Back up the SQLite database consistently, including its WAL files, and protect backups: they contain payment details. Avoid shared/network filesystems.
+2. Install a supported Zano `simplewallet` and prepare a watch-only copy of the receiving wallet where supported. See [Zano's watch-only wallet instructions](https://docs.zano.org/docs/use/wallets/using-zano-cli-wallet-ubuntu/#watch-only-wallets). Never give the gateway a seed phrase or spend key. Test that your wallet version supports `make_integrated_address` and `get_recent_txs_and_info3` in watch-only mode; this prototype has only been checked against the Freedom wallet RPC.
+3. Keep the wallet RPC bound to `127.0.0.1`. The wallet may connect to a remote daemon via its `--daemon-address` option, so a full node is not required on the VPS. [Zano public nodes](https://docs.zano.org/docs/build/public-nodes/) are development infrastructure, may be unavailable or dishonest, and are not recommended by Zano for critical services. Do not send wallet secrets to public nodes. Check wallet synchronization and network health independently.
+4. Arrange an HTTPS reverse proxy for the public checkout host and restrict access to `/v1/` to your shop's backend wherever possible. The gateway itself listens only on `127.0.0.1`; never expose wallet RPC or the gateway's plain HTTP port directly to the internet. Configure firewall, rate limiting, service supervision, disk monitoring and secret management separately. HTTPS is required for public URLs.
+
+## Install and configure
+
+```sh
+git clone https://github.com/sinascorpion/zano-invoice-kit.git
+cd zano-invoice-kit
+npm ci
+npm test
+```
+
+Create strong independent secrets in your server's secret manager. The following illustrates environment variable **names**; replace the placeholders using a private method, never commit them or include them in browser code. Environment variables may be readable by privileged processes. The merchant controls both fixed URLs; checkout requests cannot choose their own webhook or redirect destination.
+
+```sh
+export GATEWAY_PUBLIC_URL='https://checkout.example.com'
+export GATEWAY_WEBHOOK_URL='https://shop.example.com/api/zano-webhook'
+export GATEWAY_RETURN_URL='https://shop.example.com/payment-return'
+export GATEWAY_API_KEY='<at-least-32-random-characters>'
+export GATEWAY_WEBHOOK_SECRET='<another-at-least-32-random-characters>'
+export ZANO_WALLET_RPC='http://127.0.0.1:11212/json_rpc'
+export GATEWAY_DB='/srv/zano-gateway/gateway.sqlite'
+node gateway.mjs
+```
+
+Ensure `/srv/zano-gateway` exists, is writable only by the service user, and has room for SQLite. `GATEWAY_PORT` defaults to 3100. For a Freedom/Companion wallet that uses JWT, point `ZANO_JWT_SECRET_FILE` to a private file accessible only to the service user; the gateway reads the file into memory. For a wallet RPC without JWT, omit that variable. This JWT secret is unrelated to the merchant API and webhook secrets.
+
+Configure your HTTPS reverse proxy to forward `https://checkout.example.com` to `http://127.0.0.1:3100`. The exact proxy configuration depends on your host and is not included. Do not enable a public demonstration server containing real merchant credentials.
+
+## Create a checkout
+
+From the **shop server**, not the browser, call:
+
+```sh
+curl -X POST 'https://checkout.example.com/v1/checkouts' \
+  -H "Authorization: Bearer $GATEWAY_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: order_1234567890123456' \
+  -d '{"orderId":"order-123","amount":"0.001"}'
+```
+
+Store the returned `id`, `orderId`, `amount` and `checkoutUrl` in the shop's database; redirect the customer to `checkoutUrl`. Amount is a decimal string in ZANO, up to 12 fractional digits and at most JavaScript's safe integer number of atomic units (about 9007 ZANO). Use a new 16–128 character alphanumeric, underscore or hyphen idempotency key for each order attempt. Repeating the same key and order returns the existing checkout; using it for a different order returns HTTP 409. API authentication uses the `Authorization: Bearer` header.
+
+`GET /v1/checkouts/{id}` with the same bearer token returns current server-side status and transaction data. Statuses include `awaiting`, `partial`, `confirming`, `confirmed` and `verification_unavailable`. The checkout page shows a QR and Zano payment URI; compatibility with individual wallets must be tested. The return link is enabled only for a currently checked `confirmed` invoice and always redirects to the server's fixed `GATEWAY_RETURN_URL` with `checkout_id`. A redirect is **not proof** of payment: the shop must call its backend, authenticate to the gateway and check that order ID, amount, asset and status match its own records.
+
+## Webhook verification
+
+The gateway sends `POST` JSON events to the fixed webhook URL. `x-zano-event-id` is a stable UUID for retry deduplication; `x-zano-timestamp` is the UNIX timestamp of that delivery. The lowercase hex `x-zano-signature` is HMAC-SHA256 over the UTF-8 bytes `timestamp + '.' + raw_request_body`, keyed by `GATEWAY_WEBHOOK_SECRET`. Verify it with constant-time comparison on the **raw** body, reject old timestamps, and deduplicate event IDs in durable storage. Return 2xx promptly; other responses and timeouts are retried with backoff. Events can be duplicated or arrive out of order. Treat them as wake-up notifications: query the authenticated checkout status and match it with your own order before any fulfilment. Handle a later downgrade due to chain reorganization.
+
+Example verification logic for a Node merchant server after collecting the exact raw body:
+
+```js
+import { createHmac, timingSafeEqual } from 'node:crypto';
+function verify(timestamp, signature, rawBody, secret) {
+  if (!/^\d+$/.test(timestamp || '') || !/^[a-f0-9]{64}$/.test(signature || '')) return false;
+  if (Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return false;
+  const expected = createHmac('sha256', secret).update(timestamp + '.').update(rawBody).digest();
+  const supplied = Buffer.from(signature, 'hex');
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+}
+```
+
+## Current limitations
+
+- Prototype only: no independent security audit, production hardening, merchant account system, multi-merchant isolation, administration UI, plugin or automatic provisioning. The live site is not connected to this service.
+- 10 confirmations are required; only native ZANO is supported. A wallet history window of 1000 or more entries stops checks to avoid incomplete scans. Unsafe numeric values are rejected. Wallet/node outages or an unsynchronized wallet may delay or invalidate status; the gateway cannot independently verify that the wallet's chain tip is current. The API reports `verification_unavailable` for a confirmed payment when the last successful check is over 90 seconds old, but that is not a substitute for checking wallet sync.
+- No invoice expiry, excess/late-payment reconciliation workflow, refund support, database migration system or transactionally exactly-once fulfilment. SQLite and the webhook queue are single-process. A callback can be delayed, repeated, or reordered. A valid webhook, a transaction hash, or a redirect alone is not proof of settlement.
+- The wallet RPC can be powerful. Limit access, use a watch-only wallet where supported, and don't expose the RPC endpoint. A watch-only wallet and view key can reveal sensitive transaction history even though they cannot spend funds.
+- `npm audit` has reported vulnerabilities in transitive dependencies of `@zano-project/zano-utils-js`. Review and resolve them before public operation. The version and impact may change over time.

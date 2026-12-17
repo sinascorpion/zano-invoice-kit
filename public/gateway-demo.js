@@ -1,0 +1,5 @@
+const status=document.querySelector('#status'),start=document.querySelector('#start'),restart=document.querySelector('#restart');
+const steps=['create','sent','confirmed','notified'].map(id=>document.getElementById(id));
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function simulate(){start.disabled=true;restart.hidden=true;steps.forEach(x=>x.classList.remove('active'));steps[0].classList.add('active');status.textContent='Awaiting simulated payment';await delay(900);steps[1].classList.add('active');status.textContent='Simulated payment detected';await delay(1300);steps[2].classList.add('active');status.textContent='Simulated network confirmation';await delay(900);steps[3].classList.add('active');status.textContent='Simulated store notification complete';start.hidden=true;restart.hidden=false;}
+start.addEventListener('click',simulate);restart.addEventListener('click',()=>{start.hidden=false;start.disabled=false;restart.hidden=true;steps.forEach(x=>x.classList.remove('active'));status.textContent='Awaiting simulated payment';});
